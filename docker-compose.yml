@@ -1,0 +1,191 @@
+name: sentinelsql
+
+# Default (SQLite demo mode, zero extra infrastructure):
+#   docker compose up --build
+#
+# Enterprise profile (adds PostgreSQL 17 with RLS + Redis 7):
+#   docker compose --profile enterprise up --build
+#   (Set DATABASE_URL, REDIS_URL, POSTGRES_PASSWORD, REDIS_PASSWORD,
+#    ALLOW_PRIVATE_DB_HOSTS=true, and ALLOWED_DB_HOSTS=postgres in .env.)
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: sentinelsql-backend:local
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_BIND_HOST:-127.0.0.1}:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "8000"
+      STATE_DB_PATH: "/app/data/sentinelsql_state.db"
+      DEMO_DB_PATH: "/app/data/sentinelsql_demo.db"
+    volumes:
+      - backend_data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    networks:
+      - sentinelsql_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        BACKEND_INTERNAL_URL: http://backend:8000
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-SentinelSQL}
+    image: sentinelsql-frontend:local
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_BIND_HOST:-127.0.0.1}:3000:3000"
+    environment:
+      NODE_ENV: production
+      BACKEND_INTERNAL_URL: http://backend:8000
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-SentinelSQL}
+    read_only: true
+    tmpfs:
+      - /tmp:nosuid,size=64m
+      - /app/.next/cache:uid=10001,gid=10001,size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    networks:
+      - sentinelsql_net
+
+  postgres:
+    profiles: ["enterprise"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    # Replace CHANGE_ME_IN_PRODUCTION in .env before running outside local dev.
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sentinelsql}
+      POSTGRES_USER: ${POSTGRES_USER:-sentinelsql_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_IN_PRODUCTION}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-sentinelsql_admin} -d ${POSTGRES_DB:-sentinelsql}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+    networks:
+      - sentinelsql_net
+
+  redis:
+    profiles: ["enterprise"]
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Replace CHANGE_ME_IN_PRODUCTION in .env before running outside local dev.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - "${REDIS_PASSWORD:-CHANGE_ME_IN_PRODUCTION}"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "REDISCLI_AUTH='${REDIS_PASSWORD:-CHANGE_ME_IN_PRODUCTION}' redis-cli ping | grep -q PONG",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 384M
+    networks:
+      - sentinelsql_net
+
+volumes:
+  backend_data:
+  postgres_data:
+  redis_data:
+
+networks:
+  sentinelsql_net:
+    driver: bridge

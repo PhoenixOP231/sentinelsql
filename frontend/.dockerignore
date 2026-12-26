@@ -1,0 +1,30 @@
+# Dependencies & build artifacts
+node_modules/
+.next/
+out/
+build/
+coverage/
+
+# Secrets & environment files
+.env
+.env.*
+*.pem
+*.key
+
+# E2E & visual audit artifacts
+playwright-report/
+test-results/
+.impeccable/
+e2e/
+
+# Non-runtime docs & logs
+*.md
+*.log
+
+# VCS, editors & container metadata
+.git/
+.gitignore
+.vscode/
+.idea/
+Dockerfile
+.dockerignore
