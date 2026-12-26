@@ -25,41 +25,45 @@ from app.db.state import StateStore
 logger = logging.getLogger("sentinelsql.main")
 
 
+def _bootstrap_container(settings: Settings) -> AppContainer:
+    ensure_databases_seeded(
+        settings.resolved_state_db_path,
+        settings.resolved_demo_db_path,
+        enable_demo_auth=settings.enable_demo_auth,
+        app_env=settings.app_env,
+    )
+    cache = create_cache_backend(settings.redis_url)
+    adapter_cache = AdapterCache(max_size=16)
+    return AppContainer(
+        settings=settings,
+        state=StateStore(settings.resolved_state_db_path),
+        demo_adapter=SQLiteReadOnlyAdapter(settings.resolved_demo_db_path),
+        cache=cache,
+        limiter=SlidingWindowRateLimiter(),
+        adapter_cache=adapter_cache,
+    )
+
+
 def create_app(settings_override: Settings | None = None) -> FastAPI:
     settings = settings_override or get_settings()
     configure_logging(settings.log_level)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        ensure_databases_seeded(
-            settings.resolved_state_db_path,
-            settings.resolved_demo_db_path,
-            enable_demo_auth=settings.enable_demo_auth,
-            app_env=settings.app_env,
-        )
-        cache = create_cache_backend(settings.redis_url)
-        adapter_cache = AdapterCache(max_size=16)
-        container = AppContainer(
-            settings=settings,
-            state=StateStore(settings.resolved_state_db_path),
-            demo_adapter=SQLiteReadOnlyAdapter(settings.resolved_demo_db_path),
-            cache=cache,
-            limiter=SlidingWindowRateLimiter(),
-            adapter_cache=adapter_cache,
-        )
-        app.state.container = container
+        if not hasattr(app.state, "container"):
+            app.state.container = _bootstrap_container(settings)
         logger.info(
             "SentinelSQL backend initialized",
             extra={
                 "env": settings.app_env,
                 "provider": settings.default_llm_provider,
-                "cache": cache.stats().backend,
+                "cache": app.state.container.cache.stats().backend,
             },
         )
         try:
             yield
         finally:
-            await adapter_cache.close_all()
+            await app.state.container.adapter_cache.close_all()
             logger.info("SentinelSQL backend shutting down")
 
     app = FastAPI(
@@ -83,6 +87,9 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
+        # Serverless fallback in case host runtime skips ASGI lifespan startup.
+        if not hasattr(app.state, "container"):
+            app.state.container = _bootstrap_container(settings)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
