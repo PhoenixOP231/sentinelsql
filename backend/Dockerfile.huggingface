@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1.7
+# Hugging Face Spaces Docker SDK Dockerfile for SentinelSQL Backend
+# Exposes port 7860 and runs as uid 1000 per Hugging Face Spaces runtime guidelines.
+
+FROM python:3.13-slim AS builder
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+WORKDIR /build
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY pyproject.toml requirements.txt* ./
+COPY app ./app
+RUN pip install --upgrade pip \
+    && if [ -f requirements.txt ]; then \
+         pip install -r requirements.txt; \
+       else \
+         pip install ".[redis]"; \
+       fi
+
+FROM python:3.13-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH" \
+    APP_HOST=0.0.0.0 \
+    APP_PORT=7860 \
+    STATE_DB_PATH=/app/data/sentinelsql_state.db \
+    DEMO_DB_PATH=/app/data/sentinelsql_demo.db
+
+WORKDIR /app
+
+# Hugging Face Spaces runs containers as uid 1000
+RUN useradd --create-home --uid 1000 user \
+    && mkdir -p /app/data \
+    && chown -R user:user /app/data \
+    && chmod 0750 /app/data
+
+COPY --from=builder /opt/venv /opt/venv
+COPY app ./app
+COPY pyproject.toml ./
+
+USER user
+
+EXPOSE 7860
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/api/v1/health', timeout=4)" || exit 1
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860", "--proxy-headers"]

@@ -35,6 +35,7 @@ frontend/coverage/
 playwright-report/
 test-results/
 .impeccable/
+dist-hf-space/
 
 # OS & editors
 .DS_Store
